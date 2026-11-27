@@ -1,0 +1,6 @@
+[
+  { "file": "1-ledger-home.jpg", "path": "#/", "viewport": { "width": 1280, "height": 800 } },
+  { "file": "2-filtered-compare.jpg", "path": "#/?cat=Audio&min=30&integrity=verified&shortlist=open", "viewport": { "width": 1280, "height": 800 } },
+  { "file": "3-deal-audit.jpg", "path": "#/deal/airpods-pro-3", "viewport": { "width": 1280, "height": 800 } },
+  { "file": "4-mobile-finder.jpg", "path": "#/", "viewport": { "width": 390, "height": 844 } }
+]
