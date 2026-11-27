@@ -1,12 +1,15 @@
-// Pure HTML template renderers for PriceLedger masthead, filters, spotlight picks,
-// deal ledger grid, and cross-store comparison board.
+// Pure HTML template renderers for PriceLedger masthead, KPI bar, filter toolbar,
+// Verified Steals vs. Fake Discount Exposed spotlight, Price-Range Position Meters,
+// and responsive Deal Ledger cards.
 
 import {
   VERDICT_META,
   calcDiscountPct,
+  calcPricePositions,
   calcRealDiscountPct,
   calcRealSavings,
   calcSavings,
+  calcStoreSpread,
   formatMoney,
   formatUtcShort,
 } from './verdict.js';
@@ -33,10 +36,34 @@ export function categoryIcon(category) {
   return icons[category] || icons['Smart Home & Travel'];
 }
 
-export function renderMasthead({ route, stats, shortlistIds, shortlistTotal, updatedUtc }) {
+export function renderPriceMeter(deal) {
+  const meta = VERDICT_META[deal.verdict] || VERDICT_META['strong-deal'];
+  const { salePct, streetPct } = calcPricePositions(deal.price, deal.street, deal.was);
+  const gapLeft = salePct;
+  const gapWidth = Math.max(0, streetPct - salePct);
+  const realPct = calcRealDiscountPct(deal.price, deal.street);
+
+  return `
+    <div class="meter-box" title="Sale ${formatMoney(deal.price)} vs 90-Day Street ${formatMoney(deal.street)} vs MSRP ${formatMoney(deal.was)}">
+      <div class="meter-track">
+        <div class="meter-msrp-tail" style="left:${streetPct}%;width:${Math.max(0, 100 - streetPct)}%"></div>
+        <div class="meter-real-gap tone-fill-${meta.tone}" style="left:${gapLeft}%;width:${gapWidth}%"></div>
+        <span class="meter-tick-street" style="left:${streetPct}%"></span>
+        <span class="meter-dot-sale tone-dot-${meta.tone}" style="left:${salePct}%"></span>
+      </div>
+      <div class="meter-labels">
+        <span><strong>Now ${formatMoney(deal.price)}</strong></span>
+        <span>90d street ${formatMoney(deal.street)}${realPct > 0 ? ` (-${realPct}%)` : ''}</span>
+        <span>MSRP ${formatMoney(deal.was)}</span>
+      </div>
+    </div>
+  `;
+}
+
+export function renderMasthead({ route, stats, shortlistIds, shortlistTotal, showTools, updatedUtc }) {
   const nav = [
     { id: 'home', href: '#/', label: 'Deal Ledger' },
-    { id: 'compare', href: '#/compare', label: `Compare Stores (${stats.multiStoreCount})` },
+    { id: 'compare', href: '#/compare', label: `Compare (${stats.multiStoreCount})` },
     { id: 'methodology', href: '#/methodology', label: 'Audit Rubric' },
   ];
 
@@ -52,7 +79,7 @@ export function renderMasthead({ route, stats, shortlistIds, shortlistTotal, upd
             <span class="brand-sub">BLACK FRIDAY 2026 AUDIT</span>
           </span>
         </a>
-        <span class="live-stamp" title="Last full store price audit">
+        <span class="live-stamp" title="Last live price verification">
           <span class="live-dot" aria-hidden="true"></span>
           Checked ${escapeHtml(formatUtcShort(updatedUtc))}
         </span>
@@ -65,8 +92,8 @@ export function renderMasthead({ route, stats, shortlistIds, shortlistTotal, upd
               `<a href="${item.href}" class="nav-link${route === item.id ? ' is-active' : ''}">${escapeHtml(item.label)}</a>`,
           )
           .join('')}
-        <button type="button" class="shortlist-btn" data-action="open-shortlist">
-          Shortlist <span class="shortlist-count">${shortlistIds.size}</span>
+        <button type="button" class="shortlist-btn${showTools ? ' is-open' : ''}" data-action="toggle-tools">
+          Bag &amp; Audit <span class="shortlist-count">${shortlistIds.size}</span>
           ${shortlistIds.size > 0 ? `<span class="shortlist-sum">${formatMoney(shortlistTotal)}</span>` : ''}
         </button>
       </nav>
@@ -79,53 +106,76 @@ function renderVerdictBadge(verdict) {
   return `<span class="verdict-pill tone-${meta.tone}">${escapeHtml(meta.short)}</span>`;
 }
 
-function renderSpotlightStrip(deals, shortlistIds) {
-  const picks = deals.filter((d) => d.featured).slice(0, 3);
-  if (!picks.length) return '';
+function renderSpotlightStrip(deals, stats) {
+  const steals = deals.filter((d) => d.featured).slice(0, 2);
+  const trap = deals.find((d) => d.featuredTrap) || deals.find((d) => d.verdict === 'inflated-msrp');
+  if (!steals.length) return '';
+
+  const renderStealCard = (deal) => {
+    const pct = calcDiscountPct(deal.price, deal.was);
+    const save = Math.round(calcSavings(deal.price, deal.was));
+    const storeCount = deal.offers ? deal.offers.length : 1;
+    return `
+      <article class="spotlight-card">
+        <div class="spotlight-top">
+          <span class="cat-chip">${categoryIcon(deal.category)} ${escapeHtml(deal.category)} · <strong>${escapeHtml(deal.store)}</strong></span>
+          ${renderVerdictBadge(deal.verdict)}
+        </div>
+        <h3 class="spotlight-title">
+          <a href="#/deal/${encodeURIComponent(deal.id)}">${escapeHtml(deal.title)}</a>
+        </h3>
+        <div class="price-row">
+          <span class="price-now">${formatMoney(deal.price)}</span>
+          <span class="price-was">Was ${formatMoney(deal.was)}</span>
+          <span class="discount-tag">-${pct}% · Save ${formatMoney(save)}</span>
+          ${storeCount > 1 ? `<span class="compare-inline">${storeCount} stores</span>` : ''}
+        </div>
+        ${renderPriceMeter(deal)}
+        <div class="spotlight-foot">
+          <span class="meta-store">${escapeHtml(deal.source)} · ${escapeHtml(formatUtcShort(deal.checked))}</span>
+          <div class="card-actions">
+            <a class="btn-audit btn-xs" href="#/deal/${encodeURIComponent(deal.id)}">Audit</a>
+            <a class="btn-store btn-xs" href="${escapeHtml(deal.url)}" target="_blank" rel="noopener noreferrer">Shop ${escapeHtml(deal.store)} ↗</a>
+          </div>
+        </div>
+      </article>
+    `;
+  };
+
+  const renderTrapCard = (deal) => {
+    if (!deal) return '';
+    const pct = calcDiscountPct(deal.price, deal.was);
+    const realSave = Math.round(calcRealSavings(deal.price, deal.street));
+    return `
+      <article class="spotlight-card is-trap-card">
+        <div class="spotlight-top">
+          <span class="trap-kicker">FAKE DISCOUNT EXPOSED</span>
+          ${renderVerdictBadge(deal.verdict)}
+        </div>
+        <h3 class="spotlight-title">
+          <a href="#/deal/${encodeURIComponent(deal.id)}">${escapeHtml(deal.title)}</a>
+        </h3>
+        <div class="price-row">
+          <span class="price-now">${formatMoney(deal.price)}</span>
+          <span class="price-was">Amazon lists ${formatMoney(deal.was)}</span>
+          <span class="trap-tag">Claimed -${pct}% · Real save ${formatMoney(realSave)}</span>
+        </div>
+        ${renderPriceMeter(deal)}
+        <div class="spotlight-foot">
+          <span class="meta-store">Best Buy MSRP is $350 · ${escapeHtml(formatUtcShort(deal.checked))}</span>
+          <div class="card-actions">
+            <button type="button" class="btn-trap btn-xs" data-filter="integrity" data-value="caution">All ${stats.cautionCount} Traps →</button>
+          </div>
+        </div>
+      </article>
+    `;
+  };
 
   return `
-    <section class="spotlight-section" aria-label="Top verified all-time low picks">
-      <div class="section-head">
-        <h2>Verified All-Time Low Flagships</h2>
-        <span class="section-note">Beating 90-day street lows across major US retailers today</span>
-      </div>
+    <section class="spotlight-section" aria-label="Verified steals vs exposed fake discounts">
       <div class="spotlight-grid">
-        ${picks
-          .map((deal) => {
-            const pct = calcDiscountPct(deal.price, deal.was);
-            const save = calcSavings(deal.price, deal.was);
-            const realSave = calcRealSavings(deal.price, deal.street);
-            const saved = shortlistIds.has(deal.id);
-            const storeCount = deal.offers ? deal.offers.length : 1;
-            return `
-              <article class="spotlight-card">
-                <div class="spotlight-top">
-                  <span class="cat-chip">${categoryIcon(deal.category)} ${escapeHtml(deal.category)}</span>
-                  ${renderVerdictBadge(deal.verdict)}
-                </div>
-                <h3 class="spotlight-title">
-                  <a href="#/deal/${encodeURIComponent(deal.id)}">${escapeHtml(deal.title)}</a>
-                </h3>
-                <div class="price-row">
-                  <span class="price-now">${formatMoney(deal.price)}</span>
-                  <span class="price-was">Was ${formatMoney(deal.was)}</span>
-                  <span class="discount-tag">-${pct}% · Save ${formatMoney(Math.round(save))}</span>
-                </div>
-                <p class="street-line">
-                  Street <strong>${formatMoney(deal.street)}</strong> · Real save <strong>${formatMoney(Math.round(realSave))}</strong>
-                  ${storeCount > 1 ? ` · <span class="compare-inline">${storeCount} stores</span>` : ''}
-                </p>
-                <div class="spotlight-foot">
-                  <span class="meta-store"><strong>${escapeHtml(deal.store)}</strong> · ${escapeHtml(deal.source)} · ${escapeHtml(formatUtcShort(deal.checked))}</span>
-                  <div class="card-actions">
-                    <a class="btn-audit btn-xs" href="#/deal/${encodeURIComponent(deal.id)}">Audit</a>
-                    <a class="btn-store btn-xs" href="${escapeHtml(deal.url)}" target="_blank" rel="noopener noreferrer">Shop ${escapeHtml(deal.store)} ↗</a>
-                  </div>
-                </div>
-              </article>
-            `;
-          })
-          .join('')}
+        ${steals.map(renderStealCard).join('')}
+        ${renderTrapCard(trap)}
       </div>
     </section>
   `;
@@ -133,11 +183,10 @@ function renderSpotlightStrip(deals, shortlistIds) {
 
 export function renderDealCard(deal, shortlistIds) {
   const pct = calcDiscountPct(deal.price, deal.was);
-  const save = calcSavings(deal.price, deal.was);
   const realSave = calcRealSavings(deal.price, deal.street);
-  const realPct = calcRealDiscountPct(deal.price, deal.street);
   const saved = shortlistIds.has(deal.id);
   const offers = Array.isArray(deal.offers) && deal.offers.length > 1 ? deal.offers : null;
+  const spread = calcStoreSpread(deal);
   const caution = deal.verdict === 'routine-sale' || deal.verdict === 'inflated-msrp';
 
   return `
@@ -147,9 +196,10 @@ export function renderDealCard(deal, shortlistIds) {
           ${renderVerdictBadge(deal.verdict)}
           <span class="store-tag">${escapeHtml(deal.store)}</span>
           <span class="cat-label">${categoryIcon(deal.category)} ${escapeHtml(deal.category)}</span>
+          ${spread >= 10 ? `<span class="spread-mini">Save ${formatMoney(spread)} vs rivals</span>` : ''}
         </div>
         <button type="button" class="btn-save${saved ? ' is-saved' : ''}" data-action="toggle-shortlist" data-id="${escapeHtml(deal.id)}" aria-pressed="${saved}">
-          ${saved ? 'In Shortlist ✓' : '+ Shortlist'}
+          ${saved ? 'In Bag ✓' : '+ Bag'}
         </button>
       </div>
 
@@ -162,21 +212,17 @@ export function renderDealCard(deal, shortlistIds) {
           <span class="price-now">${formatMoney(deal.price)}</span>
           <span class="price-was">${formatMoney(deal.was)}</span>
           <span class="discount-tag">-${pct}%</span>
+          <span class="real-save-chip">${realSave > 0 ? `Real -${formatMoney(realSave)} vs street` : 'Routine street price'}</span>
         </div>
-        <div class="price-audit-note">
-          <span>MSRP cut <strong>${formatMoney(save)}</strong></span>
-          <span class="sep" aria-hidden="true">·</span>
-          <span>Typical street <strong>${formatMoney(deal.street)}</strong>${realSave > 0 ? ` (real -${realPct}% / ${formatMoney(realSave)})` : ' (matches normal price)'}</span>
-        </div>
+        ${renderPriceMeter(deal)}
       </div>
 
       <p class="deal-evidence">${escapeHtml(deal.evidence)}</p>
-      <p class="deal-condition"><strong>Terms:</strong> ${escapeHtml(deal.condition)}</p>
 
       ${
         offers
           ? `<div class="compare-strip">
-              <span class="compare-label">Compare ${offers.length} stores:</span>
+              <span class="compare-label">${offers.length} stores:</span>
               <div class="compare-chips">
                 ${offers
                   .map(
@@ -186,27 +232,27 @@ export function renderDealCard(deal, shortlistIds) {
                   .join('')}
               </div>
             </div>`
-          : ''
+          : `<p class="deal-condition"><strong>Terms:</strong> ${escapeHtml(deal.condition)}</p>`
       }
 
       <div class="card-footer">
         <div class="provenance">
-          <span class="prov-source">Source: ${escapeHtml(deal.source)}</span>
-          <span class="prov-time">${escapeHtml(formatUtcShort(deal.checked))}</span>
+          <span>${escapeHtml(deal.source)} · <span class="prov-time">${escapeHtml(formatUtcShort(deal.checked))}</span></span>
         </div>
         <div class="card-actions">
-          <a class="btn-audit" href="#/deal/${encodeURIComponent(deal.id)}">Price Audit</a>
-          <a class="btn-store" href="${escapeHtml(deal.url)}" target="_blank" rel="noopener noreferrer">View at ${escapeHtml(deal.store)} ↗</a>
+          <a class="btn-audit btn-xs" href="#/deal/${encodeURIComponent(deal.id)}">Price Audit</a>
+          <a class="btn-store btn-xs" href="${escapeHtml(deal.url)}" target="_blank" rel="noopener noreferrer">Shop ${escapeHtml(deal.store)} ↗</a>
         </div>
       </div>
     </article>
   `;
 }
 
-export function renderHomeView({ allDeals, visibleDeals, filters, stats, shortlistIds }) {
+export function renderHomeView({ allDeals, visibleDeals, filters, stats, shortlistIds, showTools, toolsHtml }) {
   const categories = getCategories(allDeals);
   const stores = getStores(allDeals);
   const filtered = hasActiveFilters(filters);
+  const hideFakeActive = filters.integrity === 'verified' || filters.integrity === 'lows';
 
   const minOptions = [
     { val: 0, label: 'Any %' },
@@ -219,21 +265,27 @@ export function renderHomeView({ allDeals, visibleDeals, filters, stats, shortli
   const integrityOptions = [
     { val: 'all', label: 'All Verdicts' },
     { val: 'lows', label: 'All-Time Lows' },
-    { val: 'verified', label: 'Hide Caution' },
     { val: 'compare', label: 'Multi-Store' },
-    { val: 'caution', label: 'Caution Flags' },
+    { val: 'caution', label: `Traps (${stats.cautionCount})` },
   ];
+
+  const orderedDeals = filtered
+    ? visibleDeals
+    : [
+        ...visibleDeals.filter((d) => !d.featured && !d.featuredTrap),
+        ...visibleDeals.filter((d) => d.featured || d.featuredTrap),
+      ];
 
   return `
     <section class="hero-ledger">
       <div class="hero-copy">
-        <p class="eyebrow">INDEPENDENT BLACK FRIDAY PRICE LEDGER · NOV 27, 2026</p>
-        <h1>Real Black Friday deals, audited against actual street prices.</h1>
+        <p class="eyebrow">BLACK FRIDAY 2026 INDEPENDENT PRICE AUDIT · NOV 27, 2026</p>
+        <h1>Real Black Friday deals, audited against 90-day street prices.</h1>
       </div>
       <div class="kpi-strip" aria-label="Audit summary metrics">
         <div class="kpi-cell">
           <span class="kpi-val">${stats.total}</span>
-          <span class="kpi-label">Verified Deals</span>
+          <span class="kpi-label">Audited Deals</span>
         </div>
         <div class="kpi-cell kpi-emerald">
           <span class="kpi-val">${stats.allTimeLows}</span>
@@ -243,9 +295,9 @@ export function renderHomeView({ allDeals, visibleDeals, filters, stats, shortli
           <span class="kpi-val">${stats.multiStoreCount}</span>
           <span class="kpi-label">Multi-Store Checks</span>
         </div>
-        <div class="kpi-cell kpi-amber">
+        <div class="kpi-cell kpi-crimson">
           <span class="kpi-val">${stats.cautionCount}</span>
-          <span class="kpi-label">Routine / MSRP Flags</span>
+          <span class="kpi-label">Fake / Routine Traps</span>
         </div>
       </div>
     </section>
@@ -254,14 +306,14 @@ export function renderHomeView({ allDeals, visibleDeals, filters, stats, shortli
       <div class="filter-top">
         <label class="search-wrap" for="deal-search">
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.8" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m13.5 13.5 3.5 3.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-          <input id="deal-search" type="search" value="${escapeHtml(filters.q)}" placeholder="Search ${stats.total} verified deals, brands, stores, or evidence..." autocomplete="off">
+          <input id="deal-search" type="search" value="${escapeHtml(filters.q)}" placeholder="Search ${stats.total} deals, brands, stores, or evidence..." autocomplete="off">
         </label>
 
         <div class="filter-selects">
           <label class="select-field">
             <span>Store</span>
             <select id="store-filter">
-              <option value="All"${filters.store === 'All' ? ' selected' : ''}>All Stores (${stats.storeCount})</option>
+              <option value="All"${filters.store === 'All' ? ' selected' : ''}>All (${stats.storeCount})</option>
               ${stores
                 .map(
                   (s) =>
@@ -272,11 +324,23 @@ export function renderHomeView({ allDeals, visibleDeals, filters, stats, shortli
           </label>
 
           <label class="select-field">
+            <span>Max</span>
+            <select id="max-price-filter">
+              <option value="0"${filters.maxPrice === 0 ? ' selected' : ''}>Any $</option>
+              <option value="100"${filters.maxPrice === 100 ? ' selected' : ''}>Under $100</option>
+              <option value="250"${filters.maxPrice === 250 ? ' selected' : ''}>Under $250</option>
+              <option value="500"${filters.maxPrice === 500 ? ' selected' : ''}>Under $500</option>
+              <option value="1000"${filters.maxPrice === 1000 ? ' selected' : ''}>Under $1,000</option>
+            </select>
+          </label>
+
+          <label class="select-field">
             <span>Sort</span>
             <select id="sort-select">
-              <option value="verdict"${filters.sort === 'verdict' ? ' selected' : ''}>Best Verdict First</option>
+              <option value="verdict"${filters.sort === 'verdict' ? ' selected' : ''}>Best Verdict</option>
+              <option value="real-savings"${filters.sort === 'real-savings' ? ' selected' : ''}>Real $ vs 90d</option>
               <option value="discount"${filters.sort === 'discount' ? ' selected' : ''}>Biggest % Off</option>
-              <option value="savings"${filters.sort === 'savings' ? ' selected' : ''}>Biggest $ Saved</option>
+              <option value="spread"${filters.sort === 'spread' ? ' selected' : ''}>Store Spread</option>
               <option value="price-asc"${filters.sort === 'price-asc' ? ' selected' : ''}>Lowest Price</option>
             </select>
           </label>
@@ -295,7 +359,7 @@ export function renderHomeView({ allDeals, visibleDeals, filters, stats, shortli
 
         <div class="sub-rails">
           <div class="pill-group" role="group" aria-label="Minimum discount filter">
-            <span class="rail-label">Discount:</span>
+            <span class="rail-label">Off:</span>
             ${minOptions
               .map(
                 (opt) =>
@@ -305,7 +369,9 @@ export function renderHomeView({ allDeals, visibleDeals, filters, stats, shortli
           </div>
 
           <div class="pill-group" role="group" aria-label="Deal integrity filter">
-            <span class="rail-label">Integrity:</span>
+            <button type="button" class="pill pill-sm pill-hide-fake${hideFakeActive ? ' is-on' : ''}" data-action="toggle-hide-fake">
+              ${hideFakeActive ? '✓ Hiding Fake Traps' : 'Hide Fake Traps'}
+            </button>
             ${integrityOptions
               .map(
                 (opt) =>
@@ -317,44 +383,54 @@ export function renderHomeView({ allDeals, visibleDeals, filters, stats, shortli
       </div>
     </section>
 
-    ${!filtered ? renderSpotlightStrip(allDeals, shortlistIds) : ''}
+    ${!filtered && !showTools ? renderSpotlightStrip(allDeals, stats) : ''}
 
-    <section class="ledger-section" aria-label="Verified Black Friday deal ledger">
-      <div class="results-bar">
-        <div class="results-count">
-          Showing <strong>${visibleDeals.length}</strong> of ${allDeals.length} verified deals
+    <div class="workspace-shell${showTools ? ' has-tools' : ''}">
+      <section class="ledger-section" aria-label="Verified Black Friday deal ledger">
+        <div class="results-bar">
+          <div class="results-count">
+            Showing <strong>${visibleDeals.length}</strong> of ${allDeals.length} audited deals
+            ${
+              filtered
+                ? `<span class="active-summary">${
+                    [
+                      filters.cat !== 'All' ? filters.cat : '',
+                      filters.store !== 'All' ? filters.store : '',
+                      filters.min > 0 ? `${filters.min}%+ off` : '',
+                      filters.maxPrice > 0 ? `≤ ${formatMoney(filters.maxPrice)}` : '',
+                      filters.integrity === 'verified'
+                        ? 'Fake Traps Hidden'
+                        : filters.integrity !== 'all'
+                          ? integrityOptions.find((x) => x.val === filters.integrity)?.label
+                          : '',
+                      filters.q.trim() ? `"${filters.q.trim()}"` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  }</span>`
+                : `<span class="avg-pill">Avg real drop: -${stats.avgRealPct}% vs 90d street</span>`
+            }
+          </div>
+          <div class="results-actions">
+            ${filtered ? '<button type="button" class="btn-reset btn-xs" data-action="reset-filters">Reset</button>' : ''}
+            <button type="button" class="btn-audit btn-xs" data-action="toggle-tools">${showTools ? 'Hide Tools Panel' : 'Open Budget Bag & Calculator'}</button>
+          </div>
+        </div>
+
+        <div id="deal-grid" class="deal-grid${showTools ? ' is-compact' : ''}">
           ${
-            filtered
-              ? `<span class="active-summary">${
-                  [
-                    filters.cat !== 'All' ? filters.cat : '',
-                    filters.store !== 'All' ? filters.store : '',
-                    filters.min > 0 ? `${filters.min}%+ off` : '',
-                    filters.integrity !== 'all' ? integrityOptions.find((x) => x.val === filters.integrity)?.label : '',
-                    filters.q.trim() ? `"${filters.q.trim()}"` : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
-                }</span>`
-              : ''
+            orderedDeals.length
+              ? orderedDeals.map((deal) => renderDealCard(deal, shortlistIds)).join('')
+              : `<div class="empty-state">
+                  <h3>No deals match those exact filters.</h3>
+                  <p>Try lowering the minimum discount or clearing the max price cap.</p>
+                  <button type="button" class="btn-store" data-action="reset-filters">Show All ${allDeals.length} Deals</button>
+                </div>`
           }
         </div>
-        ${filtered ? '<button type="button" class="btn-reset" data-action="reset-filters">Reset Filters</button>' : ''}
-      </div>
+      </section>
 
-      <div id="deal-grid" class="deal-grid">
-        ${
-          visibleDeals.length
-            ? (filtered ? visibleDeals : [...visibleDeals.filter((d) => !d.featured), ...visibleDeals.filter((d) => d.featured)])
-                .map((deal) => renderDealCard(deal, shortlistIds))
-                .join('')
-            : `<div class="empty-state">
-                <h3>No deals match those exact filters.</h3>
-                <p>Try lowering the minimum discount or switching Deal Integrity back to All Verdicts.</p>
-                <button type="button" class="btn-store" data-action="reset-filters">Show All ${allDeals.length} Deals</button>
-              </div>`
-        }
-      </div>
-    </section>
+      ${showTools ? `<aside id="tools-dock" class="tools-dock" aria-label="Budget bag and deal reality calculator">${toolsHtml || ''}</aside>` : ''}
+    </div>
   `;
 }

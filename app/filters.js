@@ -1,14 +1,22 @@
-// Search, multi-facet filtering, sorting, and URL hash query sync for PriceLedger.
+// Search, multi-facet filtering (category, store, discount, price cap, integrity),
+// sorting, and URL hash query sync for PriceLedger.
 
-import { VERDICT_META, calcDiscountPct, calcRealSavings, calcSavings, isVerifiedGoodDeal } from './verdict.js';
+import {
+  VERDICT_META,
+  calcDiscountPct,
+  calcRealSavings,
+  calcStoreSpread,
+  isVerifiedGoodDeal,
+} from './verdict.js';
 
 export const DEFAULT_FILTERS = {
   q: '',
   cat: 'All',
   store: 'All',
   min: 0,
+  maxPrice: 0,      // 0 = any price
   integrity: 'all', // 'all' | 'lows' | 'verified' | 'caution' | 'compare'
-  sort: 'verdict',  // 'verdict' | 'discount' | 'savings' | 'price-asc'
+  sort: 'verdict',  // 'verdict' | 'real-savings' | 'discount' | 'price-asc' | 'spread'
 };
 
 export function getCategories(deals) {
@@ -25,7 +33,13 @@ export function getCategories(deals) {
 export function getStores(deals) {
   const counts = new Map();
   for (const deal of deals) {
-    counts.set(deal.store, (counts.get(deal.store) || 0) + 1);
+    const seen = new Set([deal.store]);
+    if (Array.isArray(deal.offers)) {
+      for (const o of deal.offers) seen.add(o.store);
+    }
+    for (const s of seen) {
+      counts.set(s, (counts.get(s) || 0) + 1);
+    }
   }
   return Array.from(counts.entries())
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
@@ -46,6 +60,7 @@ export function filterDeals(deals, state) {
 
     const discountPct = calcDiscountPct(deal.price, deal.was);
     if (state.min > 0 && discountPct < state.min) return false;
+    if (state.maxPrice > 0 && deal.price > state.maxPrice) return false;
 
     if (state.integrity === 'lows' && deal.verdict !== 'all-time-low') return false;
     if (state.integrity === 'verified' && !isVerifiedGoodDeal(deal)) return false;
@@ -78,13 +93,15 @@ export function sortDeals(deals, sortBy) {
     if (sortBy === 'discount') {
       return calcDiscountPct(b.price, b.was) - calcDiscountPct(a.price, a.was) || b.price - a.price;
     }
-    if (sortBy === 'savings') {
-      return calcSavings(b.price, b.was) - calcSavings(a.price, a.was);
+    if (sortBy === 'real-savings') {
+      return calcRealSavings(b.price, b.street) - calcRealSavings(a.price, a.street);
+    }
+    if (sortBy === 'spread') {
+      return calcStoreSpread(b) - calcStoreSpread(a) || calcRealSavings(b.price, b.street) - calcRealSavings(a.price, a.street);
     }
     if (sortBy === 'price-asc') {
       return a.price - b.price;
     }
-    // Default: Verdict integrity rank, then real savings vs street, then discount %
     const rankDiff = VERDICT_META[b.verdict].rank - VERDICT_META[a.verdict].rank;
     if (rankDiff !== 0) return rankDiff;
     const realDiff = calcRealSavings(b.price, b.street) - calcRealSavings(a.price, a.street);
@@ -96,19 +113,21 @@ export function sortDeals(deals, sortBy) {
 
 export function parseHashQuery(hash) {
   const idx = hash.indexOf('?');
-  if (idx === -1) return { filters: { ...DEFAULT_FILTERS }, openShortlist: false };
+  if (idx === -1) return { filters: { ...DEFAULT_FILTERS }, showTools: false };
   const params = new URLSearchParams(hash.slice(idx + 1));
   const minVal = Number(params.get('min') || 0);
+  const maxVal = Number(params.get('max') || 0);
   return {
     filters: {
       q: params.get('q') || '',
       cat: params.get('cat') || 'All',
       store: params.get('store') || 'All',
       min: Number.isFinite(minVal) ? minVal : 0,
+      maxPrice: Number.isFinite(maxVal) ? maxVal : 0,
       integrity: params.get('integrity') || 'all',
       sort: params.get('sort') || 'verdict',
     },
-    openShortlist: params.get('shortlist') === 'open',
+    showTools: params.get('tools') === 'open' || params.get('shortlist') === 'open',
   };
 }
 
@@ -118,6 +137,7 @@ export function hasActiveFilters(state) {
     state.cat !== 'All' ||
     state.store !== 'All' ||
     state.min > 0 ||
+    state.maxPrice > 0 ||
     state.integrity !== 'all'
   );
 }

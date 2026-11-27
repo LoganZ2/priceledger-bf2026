@@ -1,21 +1,22 @@
 // Main application router and interactive controller for PriceLedger.
-// First load pulls only deals, verdict math, filters, and list renderer;
-// detail audit pages and the shortlist budget drawer load on demand via import().
+// First load pulls only deals, verdict math, filters, and ledger renderer;
+// detail audits, cross-store matrix, and budget/calculator dock load via import().
 
 import { AUDIT_UPDATED_UTC, DEALS } from './deals.js';
 import { summarizeLedger } from './verdict.js';
 import { DEFAULT_FILTERS, filterDeals, parseHashQuery, sortDeals } from './filters.js';
 import { renderHomeView, renderMasthead } from './render.js';
 
-const STORAGE_KEY = 'priceledger_shortlist_v1';
+const STORAGE_KEY = 'priceledger_shortlist_v2';
 const mastheadEl = document.getElementById('masthead');
 const appEl = document.getElementById('app');
-const drawerEl = document.getElementById('shortlist-drawer');
 
 const stats = summarizeLedger(DEALS);
 let filters = { ...DEFAULT_FILTERS };
 let shortlistIds = loadShortlist();
-let drawerOpen = false;
+let showTools = false;
+let budgetCap = 600;
+let calcInput = { sale: 200, list: 400, street: 299 };
 let currentRoute = 'home';
 
 function loadShortlist() {
@@ -35,7 +36,7 @@ function saveShortlist() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify([...shortlistIds]));
   } catch {
-    // Ignore storage errors in private/sandboxed browsing contexts
+    // Ignore storage errors in sandboxed frames
   }
 }
 
@@ -53,22 +54,17 @@ function renderHeader() {
     stats,
     shortlistIds,
     shortlistTotal: computeShortlistTotal(),
+    showTools,
     updatedUtc: AUDIT_UPDATED_UTC,
   });
 }
 
-async function syncDrawer() {
-  if (!drawerOpen) {
-    drawerEl.hidden = true;
-    drawerEl.innerHTML = '';
-    return;
+async function renderCurrentHomeList() {
+  let toolsHtml = '';
+  if (showTools) {
+    const { renderToolsDock } = await import('./tools-panel.js');
+    toolsHtml = renderToolsDock({ deals: DEALS, shortlistIds, budgetCap, calcInput });
   }
-  const { renderShortlistDrawer } = await import('./shortlist-drawer.js');
-  drawerEl.innerHTML = renderShortlistDrawer(DEALS, shortlistIds);
-  drawerEl.hidden = false;
-}
-
-function renderCurrentHomeList() {
   const visibleDeals = sortDeals(filterDeals(DEALS, filters), filters.sort);
   appEl.innerHTML = renderHomeView({
     allDeals: DEALS,
@@ -76,6 +72,8 @@ function renderCurrentHomeList() {
     filters,
     stats,
     shortlistIds,
+    showTools,
+    toolsHtml,
   });
   bindHomeControls();
 }
@@ -83,13 +81,14 @@ function renderCurrentHomeList() {
 function bindHomeControls() {
   const searchInput = document.getElementById('deal-search');
   const storeSelect = document.getElementById('store-filter');
+  const maxSelect = document.getElementById('max-price-filter');
   const sortSelect = document.getElementById('sort-select');
 
   if (searchInput) {
-    searchInput.addEventListener('input', (e) => {
+    searchInput.addEventListener('input', async (e) => {
       const pos = e.target.selectionStart;
       filters.q = e.target.value;
-      renderCurrentHomeList();
+      await renderCurrentHomeList();
       const refreshed = document.getElementById('deal-search');
       if (refreshed) {
         refreshed.focus();
@@ -105,11 +104,42 @@ function bindHomeControls() {
     });
   }
 
+  if (maxSelect) {
+    maxSelect.addEventListener('change', (e) => {
+      filters.maxPrice = Number(e.target.value) || 0;
+      renderCurrentHomeList();
+    });
+  }
+
   if (sortSelect) {
     sortSelect.addEventListener('change', (e) => {
       filters.sort = e.target.value;
       renderCurrentHomeList();
     });
+  }
+
+  const calcSale = document.getElementById('calc-sale');
+  const calcList = document.getElementById('calc-list');
+  const calcStreet = document.getElementById('calc-street');
+  if (calcSale && calcList && calcStreet) {
+    const updateCalc = async (activeId) => {
+      calcInput = {
+        sale: Number(calcSale.value) || 0,
+        list: Number(calcList.value) || 0,
+        street: Number(calcStreet.value) || 0,
+      };
+      const dock = document.getElementById('tools-dock');
+      if (dock) {
+        const { renderToolsDock } = await import('./tools-panel.js');
+        dock.innerHTML = renderToolsDock({ deals: DEALS, shortlistIds, budgetCap, calcInput });
+        bindHomeControls();
+        const focused = document.getElementById(activeId);
+        if (focused) focused.focus();
+      }
+    };
+    calcSale.addEventListener('input', () => updateCalc('calc-sale'));
+    calcList.addEventListener('input', () => updateCalc('calc-list'));
+    calcStreet.addEventListener('input', () => updateCalc('calc-street'));
   }
 }
 
@@ -119,24 +149,23 @@ async function renderRoute() {
 
   if (hash.startsWith('#/deal/')) {
     currentRoute = 'deal';
-    drawerOpen = false;
+    showTools = false;
     const rawId = hash.slice('#/deal/'.length).split('?')[0];
-    const dealId = decodeURIComponent(rawId);
-    const deal = DEALS.find((d) => d.id === dealId);
+    const deal = DEALS.find((d) => d.id === decodeURIComponent(rawId));
     document.title = deal ? `${deal.title} — Price Audit | PriceLedger` : 'Deal Not Found | PriceLedger';
     renderHeader();
     const { renderDealAuditView } = await import('./audit-view.js');
     appEl.innerHTML = renderDealAuditView(deal, DEALS, shortlistIds);
   } else if (hash.startsWith('#/compare')) {
     currentRoute = 'compare';
-    drawerOpen = false;
+    showTools = false;
     document.title = 'Compare Stores — Black Friday 2026 | PriceLedger';
     renderHeader();
     const { renderCompareBoardView } = await import('./compare-view.js');
     appEl.innerHTML = renderCompareBoardView(DEALS, shortlistIds);
   } else if (hash.startsWith('#/methodology')) {
     currentRoute = 'methodology';
-    drawerOpen = false;
+    showTools = false;
     document.title = 'Audit Rubric & Methodology | PriceLedger';
     renderHeader();
     const { renderMethodologyView } = await import('./audit-view.js');
@@ -146,21 +175,16 @@ async function renderRoute() {
     document.title = 'PriceLedger — Black Friday 2026 Verified Deal Audit';
     const parsed = parseHashQuery(hash);
     filters = parsed.filters;
-    if (parsed.openShortlist) {
-      if (shortlistIds.size === 0) {
-        shortlistIds.add('airpods-pro-3');
-        shortlistIds.add('sony-wh1000xm5');
-        shortlistIds.add('beats-studio-pro');
-      }
-      drawerOpen = true;
-    } else {
-      drawerOpen = false;
+    showTools = parsed.showTools;
+    if (showTools && shortlistIds.size === 0) {
+      shortlistIds.add('airpods-pro-3');
+      shortlistIds.add('sony-wh1000xm5');
+      shortlistIds.add('beats-studio-pro');
     }
     renderHeader();
-    renderCurrentHomeList();
+    await renderCurrentHomeList();
   }
 
-  await syncDrawer();
   window.scrollTo(0, 0);
   window.__shotReady = true;
 }
@@ -172,7 +196,11 @@ document.addEventListener('click', async (event) => {
     const val = filterBtn.getAttribute('data-value');
     if (key === 'min') filters.min = Number(val);
     else filters[key] = val;
-    renderCurrentHomeList();
+    if (currentRoute !== 'home') {
+      currentRoute = 'home';
+      renderHeader();
+    }
+    await renderCurrentHomeList();
     return;
   }
 
@@ -186,35 +214,28 @@ document.addEventListener('click', async (event) => {
     else shortlistIds.add(id);
     saveShortlist();
     renderHeader();
-    if (currentRoute === 'home') renderCurrentHomeList();
+    if (currentRoute === 'home') await renderCurrentHomeList();
     else await renderRoute();
-    await syncDrawer();
-  } else if (action === 'open-shortlist') {
-    drawerOpen = true;
-    await syncDrawer();
-  } else if (action === 'close-shortlist') {
-    drawerOpen = false;
-    await syncDrawer();
-  } else if (action === 'clear-shortlist') {
-    shortlistIds.clear();
-    saveShortlist();
+  } else if (action === 'toggle-tools') {
+    showTools = !showTools;
+    if (currentRoute !== 'home') {
+      location.hash = showTools ? '#/?tools=open' : '#/';
+      return;
+    }
     renderHeader();
-    if (currentRoute === 'home') renderCurrentHomeList();
-    else await renderRoute();
-    await syncDrawer();
+    await renderCurrentHomeList();
+  } else if (action === 'toggle-hide-fake') {
+    filters.integrity = filters.integrity === 'verified' ? 'all' : 'verified';
+    await renderCurrentHomeList();
+  } else if (action === 'set-cap') {
+    budgetCap = Number(actionEl.getAttribute('data-value')) || 600;
+    await renderCurrentHomeList();
   } else if (action === 'reset-filters') {
     filters = { ...DEFAULT_FILTERS };
     if (location.hash.includes('?')) {
-      history.replaceState(null, '', '#/');
+      history.replaceState(null, '', showTools ? '#/?tools=open' : '#/');
     }
-    renderCurrentHomeList();
-  }
-});
-
-document.addEventListener('keydown', async (event) => {
-  if (event.key === 'Escape' && drawerOpen) {
-    drawerOpen = false;
-    await syncDrawer();
+    await renderCurrentHomeList();
   }
 });
 
